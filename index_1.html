@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>🌸</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #040107;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+let W, H, DPR, CX, CY, SCALE;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.floor(W * DPR);
+  canvas.height = Math.floor(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  CX = W * 0.5;
+  CY = H * 0.44;
+  SCALE = Math.min(W, H) / 390;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const easeInOutCubic = (x) => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const easeOutBack = (x) => {
+  const c1 = 1.45;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+};
+
+// 3D rotation & touch interaction
+let targetYaw = 0, targetPitch = 0;
+let yaw = 0, pitch = 0;
+let pulseBoost = 0;
+const bursts = [];
+
+function spawnBurst(x, y) {
+  pulseBoost = 1;
+  for (let i = 0; i < 24; i++) {
+    const ang = (Math.PI * 2 * i) / 24 + (Math.random() - 0.5) * 0.25;
+    const spd = 1.6 + Math.random() * 4.2;
+    bursts.push({
+      x, y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 0.6,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.14,
+      size: (5 + Math.random() * 6) * SCALE,
+      life: 1,
+      decay: 0.012 + Math.random() * 0.01,
+      isPetal: i % 2 === 0,
+      hue: 325 + Math.random() * 25
+    });
+  }
+}
+
+window.addEventListener('pointerdown', (e) => {
+  targetYaw = ((e.clientX / W) - 0.5) * 0.55;
+  targetPitch = ((e.clientY / H) - 0.5) * 0.45;
+  spawnBurst(e.clientX, e.clientY);
+});
+
+window.addEventListener('pointermove', (e) => {
+  targetYaw = ((e.clientX / W) - 0.5) * 0.48;
+  targetPitch = ((e.clientY / H) - 0.5) * 0.38;
+});
+
+// Ambient floating sakura petals & bokeh
+const ambientPetals = Array.from({ length: 26 }, () => ({
+  x: Math.random() * W,
+  y: Math.random() * H,
+  z: 0.4 + Math.random() * 0.9,
+  vx: -0.3 - Math.random() * 0.5,
+  vy: 0.45 + Math.random() * 0.8,
+  rot: Math.random() * Math.PI * 2,
+  vrot: (Math.random() - 0.5) * 0.035,
+  swayPhase: Math.random() * Math.PI * 2,
+  size: (5 + Math.random() * 6) * SCALE,
+  alpha: 0.25 + Math.random() * 0.5
+}));
+
+const bokeh = Array.from({ length: 34 }, () => ({
+  x: Math.random() * W,
+  y: Math.random() * H,
+  r: (1.2 + Math.random() * 3.0) * SCALE,
+  vy: -0.15 - Math.random() * 0.32,
+  phase: Math.random() * Math.PI * 2,
+  spd: 1.2 + Math.random() * 2.0,
+  pink: Math.random() > 0.35
+}));
+
+function drawMiniPetal(x, y, size, rot, alpha, hue = 335) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.scale(1, 0.72);
+  ctx.globalAlpha = alpha;
+  const g = ctx.createLinearGradient(0, -size, 0, size);
+  g.addColorStop(0, `hsla(${hue}, 100%, 92%, 1)`);
+  g.addColorStop(0.55, `hsla(${hue}, 95%, 76%, 1)`);
+  g.addColorStop(1, `hsla(${hue - 12}, 85%, 52%, 1)`);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(0, size);
+  ctx.bezierCurveTo(-size * 0.9, size * 0.2, -size * 0.85, -size * 0.7, -size * 0.22, -size);
+  ctx.lineTo(0, -size * 0.75);
+  ctx.lineTo(size * 0.22, -size);
+  ctx.bezierCurveTo(size * 0.85, -size * 0.7, size * 0.9, size * 0.2, 0, size);
+  ctx.fill();
+  ctx.restore();
+}
+
+const FOV = 520;
+function project3D(x, y, z, camPitch, camYaw) {
+  const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
+  const x1 = x * cy - z * sy;
+  const z1 = x * sy + z * cy;
+
+  const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
+  const y2 = y * cp - z1 * sp;
+  const z2 = y * sp + z1 * cp;
+
+  const persp = FOV / (FOV - z2);
+  return {
+    sx: x1 * persp,
+    sy: -y2 * persp,
+    z: z2,
+    persp
+  };
+}
+
+// Build a curved 3D petal mesh strip from base (u=0) to tip (u=1)
+function buildPetalGeometry(theta, openAngle, length, maxWidth, cupDepth, curlTip, layerIdx, totalLayers, camPitch, camYaw) {
+  const SEGMENTS = 16;
+  const leftPts = [];
+  const rightPts = [];
+  const spinePts = [];
+
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+  const tanX = -sinT;
+  const tanZ = cosT;
+
+  // Base radius starts slightly offset from center (6*SCALE) so petals overlap cleanly around a seamless receptacle
+  const baseRadius = (4.5 + layerIdx * 1.4) * SCALE;
+
+  for (let i = 0; i <= SEGMENTS; i++) {
+    const u = i / SEGMENTS;
+
+    // Smooth S-curve bending: rises slightly, then arches gracefully outward, with soft tip curl
+    const bendCurve = Math.pow(u, 1.28) * openAngle + Math.pow(Math.max(0, u - 0.65) / 0.35, 2) * curlTip;
+
+    const rDist = baseRadius + length * u * Math.sin(bendCurve * 0.74);
+    const yDist = length * u * Math.cos(bendCurve * 0.66);
+
+    // Fuller, wider base profile (starts with non-zero width at u=0 so no ugly pinch/stem gap shows!)
+    let wProfile = Math.sin(Math.pow(u, 0.58) * Math.PI * 0.88 + 0.14);
+    if (u > 0.85) {
+      const tipT = (u - 0.85) / 0.15;
+      wProfile *= (1 - 0.16 * tipT * tipT);
+    }
+    const halfW = maxWidth * 0.52 * wProfile;
+
+    const wrapFactor = (1 - smoothstep(0.15, 1.15, openAngle)) * 0.85 + 0.15;
+    const cupInward = cupDepth * wProfile * wrapFactor;
+
+    const sx3 = cosT * (rDist + cupInward * 0.35);
+    const sy3 = yDist;
+    const sz3 = sinT * (rDist + cupInward * 0.35);
+
+    const wrapAngle = (halfW / Math.max(15 * SCALE, rDist + 16 * SCALE)) * wrapFactor * 1.15;
+    const thL = theta - wrapAngle;
+    const thR = theta + wrapAngle;
+    const edgeR = rDist - cupInward * 0.42;
+
+    const lx3 = Math.cos(thL) * edgeR + tanX * halfW * (1 - wrapFactor * 0.52);
+    const ly3 = yDist + cupInward * 0.18;
+    const lz3 = Math.sin(thL) * edgeR + tanZ * halfW * (1 - wrapFactor * 0.52);
+
+    const rx3 = Math.cos(thR) * edgeR - tanX * halfW * (1 - wrapFactor * 0.52);
+    const ry3 = yDist + cupInward * 0.18;
+    const rz3 = Math.sin(thR) * edgeR - tanZ * halfW * (1 - wrapFactor * 0.52);
+
+    spinePts.push(project3D(sx3, sy3, sz3, camPitch, camYaw));
+    leftPts.push(project3D(lx3, ly3, lz3, camPitch, camYaw));
+    rightPts.push(project3D(rx3, ry3, rz3, camPitch, camYaw));
+  }
+
+  const avgZ = (spinePts[4].z + spinePts[9].z + spinePts[14].z) / 3;
+  const facingCamera = spinePts[11].z - spinePts[2].z;
+
+  return {
+    leftPts,
+    rightPts,
+    spinePts,
+    avgZ,
+    facingCamera,
+    openAngle,
+    layerIdx,
+    totalLayers
+  };
+}
+
+function renderPetal3D(p) {
+  const { leftPts, rightPts, spinePts, facingCamera, openAngle, layerIdx, totalLayers } = p;
+  const n = spinePts.length - 1;
+  const base = spinePts[0];
+  const tip = spinePts[n];
+
+  ctx.save();
+
+  // Closed polygon with wide base overlap so petal roots never expose gaps
+  ctx.beginPath();
+  ctx.moveTo(leftPts[0].sx, leftPts[0].sy);
+  for (let i = 1; i <= n; i++) {
+    ctx.lineTo(leftPts[i].sx, leftPts[i].sy);
+  }
+  const notchDepth = smoothstep(0.3, 1.1, openAngle) * 5.5 * SCALE;
+  const midTipX = (leftPts[n].sx + rightPts[n].sx) * 0.5;
+  const midTipY = (leftPts[n].sy + rightPts[n].sy) * 0.5;
+  const dirX = tip.sx - base.sx;
+  const dirY = tip.sy - base.sy;
+  const dLen = Math.hypot(dirX, dirY) || 1;
+  ctx.lineTo(midTipX - (dirX / dLen) * notchDepth, midTipY - (dirY / dLen) * notchDepth);
+
+  for (let i = n; i >= 0; i--) {
+    ctx.lineTo(rightPts[i].sx, rightPts[i].sy);
+  }
+  ctx.closePath();
+
+  const depthRatio = layerIdx / Math.max(1, totalLayers - 1);
+  const grad = ctx.createLinearGradient(base.sx, base.sy, tip.sx, tip.sy);
+
+  if (facingCamera >= -8) {
+    if (depthRatio < 0.35) {
+      grad.addColorStop(0, '#500724');
+      grad.addColorStop(0.35, '#be185d');
+      grad.addColorStop(0.76, '#f472b6');
+      grad.addColorStop(1, '#fce7f3');
+    } else {
+      grad.addColorStop(0, '#701a3c');
+      grad.addColorStop(0.30, '#db2777');
+      grad.addColorStop(0.70, '#f9a8d4');
+      grad.addColorStop(0.94, '#fdf2f8');
+      grad.addColorStop(1, '#ffffff');
+    }
+  } else {
+    grad.addColorStop(0, '#4c0519');
+    grad.addColorStop(0.42, '#9d174d');
+    grad.addColorStop(0.84, '#ec4899');
+    grad.addColorStop(1, '#fbcfe8');
+  }
+
+  ctx.shadowColor = 'rgba(18, 2, 14, 0.65)';
+  ctx.shadowBlur = 14 * SCALE;
+  ctx.shadowOffsetY = 4 * SCALE;
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Volumetric transverse highlight
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  const midL = leftPts[Math.floor(n * 0.55)];
+  const midR = rightPts[Math.floor(n * 0.55)];
+  const ridgeGrad = ctx.createLinearGradient(midL.sx, midL.sy, midR.sx, midR.sy);
+  ridgeGrad.addColorStop(0, 'rgba(255, 255, 255, 0.25)');
+  ridgeGrad.addColorStop(0.48, 'rgba(255, 228, 242, 0.05)');
+  ridgeGrad.addColorStop(1, 'rgba(80, 7, 36, 0.24)');
+  ctx.fillStyle = ridgeGrad;
+  ctx.fill();
+
+  // Subtle curved veins
+  ctx.strokeStyle = 'rgba(255, 240, 248, 0.2)';
+  ctx.lineWidth = 0.85 * SCALE;
+  ctx.beginPath();
+  ctx.moveTo(spinePts[2].sx, spinePts[2].sy);
+  for (let i = 3; i < n; i++) {
+    ctx.lineTo(spinePts[i].sx, spinePts[i].sy);
+  }
+  ctx.stroke();
+
+  // Crisp luminous rim light
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+  ctx.lineWidth = 1.15 * SCALE;
+  ctx.beginPath();
+  ctx.moveTo(leftPts[3].sx, leftPts[3].sy);
+  for (let i = 4; i <= n; i++) ctx.lineTo(leftPts[i].sx, leftPts[i].sy);
+  ctx.lineTo(midTipX - (dirX / dLen) * notchDepth, midTipY - (dirY / dLen) * notchDepth);
+  for (let i = n; i >= 4; i--) ctx.lineTo(rightPts[i].sx, rightPts[i].sy);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawStemAndLeaves(stemProg, leafProg, t) {
+  const sway = Math.sin(t * 1.35) * 8 * SCALE * stemProg + yaw * 24 * SCALE;
+  const baseX = CX - sway * 0.25;
+  const baseY = H + 12;
+  const topX = CX + sway;
+  const topY = CY + 42 * SCALE;
+
+  if (stemProg <= 0.01) return { topX, topY };
+
+  const curTopX = baseX + (topX - baseX) * stemProg;
+  const curTopY = baseY + (topY - baseY) * stemProg;
+  const cp1X = baseX - 18 * SCALE * stemProg + sway * 0.35;
+  const cp1Y = baseY - (baseY - topY) * 0.38;
+  const cp2X = topX + 14 * SCALE * stemProg;
+  const cp2Y = baseY - (baseY - topY) * 0.72;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  const stemGrad = ctx.createLinearGradient(curTopX - 8 * SCALE, 0, curTopX + 8 * SCALE, 0);
+  stemGrad.addColorStop(0, '#072015');
+  stemGrad.addColorStop(0.35, '#15803d');
+  stemGrad.addColorStop(0.65, '#4ade80');
+  stemGrad.addColorStop(1, '#05180f');
+
+  ctx.strokeStyle = stemGrad;
+  ctx.lineWidth = 6.5 * SCALE;
+  ctx.beginPath();
+  ctx.moveTo(baseX, baseY);
+  ctx.bezierCurveTo(cp1X, cp1Y, cp2X, cp2Y, curTopX, curTopY);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(187, 247, 208, 0.35)';
+  ctx.lineWidth = 1.4 * SCALE;
+  ctx.beginPath();
+  ctx.moveTo(baseX - 1.2 * SCALE, baseY);
+  ctx.bezierCurveTo(cp1X - 1.2 * SCALE, cp1Y, cp2X - 1.2 * SCALE, cp2Y, curTopX - 1.2 * SCALE, curTopY);
+  ctx.stroke();
+  ctx.restore();
+
+  const drawLeaf = (attachT, dir, p) => {
+    if (p <= 0.01) return;
+    const ease = easeOutBack(clamp(p, 0, 1));
+    const lx = baseX + (curTopX - baseX) * attachT + Math.sin(attachT * Math.PI) * 6 * SCALE * dir;
+    const ly = baseY + (curTopY - baseY) * attachT;
+    const len = 68 * SCALE * ease;
+    const wid = 24 * SCALE * ease;
+
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(dir * (0.68 + Math.sin(t * 1.6 + dir) * 0.04));
+
+    const lg = ctx.createLinearGradient(0, 0, dir * len, -wid);
+    lg.addColorStop(0, '#052917');
+    lg.addColorStop(0.45, '#15803d');
+    lg.addColorStop(0.85, '#4ade80');
+    lg.addColorStop(1, '#bbf7d0');
+
+    ctx.shadowColor = 'rgba(16, 185, 129, 0.22)';
+    ctx.shadowBlur = 14 * SCALE;
+    ctx.fillStyle = lg;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(dir * len * 0.3, -wid * 1.15, dir * len * 0.78, -wid * 0.85, dir * len, -wid * 0.15);
+    ctx.bezierCurveTo(dir * len * 0.75, wid * 0.75, dir * len * 0.28, wid * 0.75, 0, 0);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(220, 252, 231, 0.45)';
+    ctx.lineWidth = 1.2 * SCALE;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(dir * len * 0.5, -wid * 0.22, dir * len * 0.92, -wid * 0.15);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  drawLeaf(0.42, -1, leafProg);
+  drawLeaf(0.56, 1, clamp((leafProg - 0.15) / 0.85, 0, 1));
+
+  // Lush calyx leaves cradling the base of the flower
+  if (stemProg > 0.72) {
+    const cP = smoothstep(0.72, 1.0, stemProg);
+    ctx.save();
+    ctx.translate(curTopX, curTopY + 2 * SCALE);
+    for (let i = -2; i <= 2; i++) {
+      ctx.save();
+      ctx.rotate(i * 0.48);
+      const sg = ctx.createLinearGradient(0, 0, 0, -28 * SCALE * cP);
+      sg.addColorStop(0, '#052e16');
+      sg.addColorStop(0.5, '#15803d');
+      sg.addColorStop(1, '#4ade80');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.moveTo(-7 * SCALE * cP, 5 * SCALE);
+      ctx.quadraticCurveTo(-11 * SCALE * cP, -14 * SCALE * cP, 0, -28 * SCALE * cP);
+      ctx.quadraticCurveTo(11 * SCALE * cP, -14 * SCALE * cP, 7 * SCALE * cP, 5 * SCALE);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  return { topX: curTopX, topY: curTopY };
+}
+
+function drawFlower3D(x, y, budAppear, bloomProg, t) {
+  if (budAppear <= 0.01) return;
+
+  const camPitch = 0.64 + pitch + Math.sin(t * 1.1) * 0.05;
+  const camYaw = yaw + Math.sin(t * 0.75) * 0.14;
+  const breath = (1 + Math.sin(t * 2.1) * 0.02 + pulseBoost * 0.05) * easeOutBack(budAppear);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(breath, breath);
+
+  // Volumetric back-halo glow
+  const auraR = (140 + Math.sin(t * 1.8) * 10) * SCALE * Math.max(0.25, bloomProg);
+  const aura = ctx.createRadialGradient(0, -25 * SCALE, 5 * SCALE, 0, -25 * SCALE, auraR);
+  aura.addColorStop(0, 'rgba(244, 114, 182, 0.38)');
+  aura.addColorStop(0.5, 'rgba(219, 39, 119, 0.14)');
+  aura.addColorStop(1, 'rgba(219, 39, 119, 0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(0, -25 * SCALE, auraR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 5 concentric overlapping rings so the flower heart is completely lush and never shows raw stem roots!
+  const rings = [
+    { count: 6, len: 120 * SCALE, wid: 70 * SCALE, maxOpen: 1.40, cup: 18 * SCALE, curl: 0.42, delay: 0.00, rotOff: 0.15 },
+    { count: 6, len: 104 * SCALE, wid: 62 * SCALE, maxOpen: 1.12, cup: 20 * SCALE, curl: 0.28, delay: 0.15, rotOff: 0.15 + Math.PI / 6 },
+    { count: 6, len: 86 * SCALE,  wid: 52 * SCALE, maxOpen: 0.84, cup: 20 * SCALE, curl: 0.16, delay: 0.30, rotOff: 0.42 },
+    { count: 6, len: 66 * SCALE,  wid: 42 * SCALE, maxOpen: 0.56, cup: 18 * SCALE, curl: 0.06, delay: 0.44, rotOff: 0.42 + Math.PI / 6 },
+    { count: 5, len: 46 * SCALE,  wid: 32 * SCALE, maxOpen: 0.32, cup: 15 * SCALE, curl: 0.00, delay: 0.56, rotOff: 0.75 }
+  ];
+
+  const allPetals = [];
+  rings.forEach((ring, rIdx) => {
+    const localT = clamp((bloomProg - ring.delay) / (1 - ring.delay), 0, 1);
+    const openEase = easeInOutCubic(localT);
+    const currentOpen = 0.06 + (ring.maxOpen - 0.06) * openEase + Math.sin(t * 1.9 + rIdx) * 0.025 * openEase;
+    const layerFromInner = rings.length - 1 - rIdx;
+
+    for (let i = 0; i < ring.count; i++) {
+      const theta = ring.rotOff + (Math.PI * 2 * i) / ring.count;
+      const geom = buildPetalGeometry(
+        theta,
+        currentOpen,
+        ring.len,
+        ring.wid,
+        ring.cup,
+        ring.curl * openEase,
+        layerFromInner,
+        rings.length,
+        camPitch,
+        camYaw
+      );
+      allPetals.push(geom);
+    }
+  });
+
+  allPetals.sort((a, b) => a.avgZ - b.avgZ);
+
+  // Back petals first
+  for (const p of allPetals) {
+    if (p.avgZ <= 2) renderPetal3D(p);
+  }
+
+  // Seamless velvety floral cushion hiding the base junction completely
+  const coreBase = project3D(0, 6 * SCALE, 0, camPitch, camYaw);
+  const cushionR = (24 + smoothstep(0.2, 0.9, bloomProg) * 14) * SCALE;
+  const cushionGrad = ctx.createRadialGradient(coreBase.sx, coreBase.sy, 2, coreBase.sx, coreBase.sy, cushionR);
+  cushionGrad.addColorStop(0, '#3b0724');
+  cushionGrad.addColorStop(0.55, '#831843');
+  cushionGrad.addColorStop(0.85, '#be185d');
+  cushionGrad.addColorStop(1, 'rgba(190, 24, 93, 0)');
+  ctx.fillStyle = cushionGrad;
+  ctx.beginPath();
+  ctx.arc(coreBase.sx, coreBase.sy, cushionR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Glowing golden stamens inside the open flower
+  const coreVis = smoothstep(0.42, 0.94, bloomProg);
+  if (coreVis > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = coreVis;
+
+    const stamenCount = 18;
+    for (let i = 0; i < stamenCount; i++) {
+      const a = (Math.PI * 2 * i) / stamenCount + t * 0.16;
+      const spread = (13 + (i % 3) * 5.2) * SCALE * coreVis;
+      const height = (22 + (i % 2) * 7) * SCALE * coreVis;
+      const tip3 = project3D(Math.cos(a) * spread, 8 * SCALE + height, Math.sin(a) * spread, camPitch, camYaw);
+
+      ctx.strokeStyle = 'rgba(254, 240, 138, 0.85)';
+      ctx.lineWidth = 1.15 * SCALE;
+      ctx.beginPath();
+      ctx.moveTo(coreBase.sx, coreBase.sy);
+      ctx.lineTo(tip3.sx, tip3.sy);
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef08a';
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 6 * SCALE;
+      ctx.beginPath();
+      ctx.arc(tip3.sx, tip3.sy, 2.1 * SCALE, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Front petals curving gracefully in front
+  for (const p of allPetals) {
+    if (p.avgZ > 2) renderPetal3D(p);
+  }
+
+  ctx.restore();
+}
+
+let startTime = null;
+function frame(ts) {
+  if (!startTime) startTime = ts;
+  const t = (ts - startTime) * 0.001;
+
+  yaw += (targetYaw - yaw) * 0.08;
+  pitch += (targetPitch - pitch) * 0.08;
+  pulseBoost *= 0.92;
+
+  const bg = ctx.createRadialGradient(CX, CY - 20 * SCALE, 10, CX, CY, Math.max(W, H) * 0.85);
+  bg.addColorStop(0, '#220b20');
+  bg.addColorStop(0.5, '#0b0410');
+  bg.addColorStop(1, '#030105');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  for (const b of bokeh) {
+    b.y += b.vy;
+    if (b.y < -20) { b.y = H + 20; b.x = Math.random() * W; }
+    const a = 0.14 + 0.22 * (0.5 + 0.5 * Math.sin(t * b.spd + b.phase));
+    ctx.fillStyle = b.pink ? `rgba(244, 114, 182, ${a})` : `rgba(253, 224, 71, ${a * 0.8})`;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const stemProg = smoothstep(0.0, 1.1, t);
+  const leafProg = smoothstep(0.5, 1.45, t);
+  const budAppear = smoothstep(0.55, 1.15, t);
+  const bloomProg = smoothstep(1.05, 3.65, t);
+
+  const { topX, topY } = drawStemAndLeaves(stemProg, leafProg, t);
+  drawFlower3D(topX, topY, budAppear, bloomProg, t);
+
+  for (const p of ambientPetals) {
+    p.x += p.vx * p.z + Math.sin(t * 1.4 + p.swayPhase) * 0.45;
+    p.y += p.vy * p.z;
+    p.rot += p.vrot;
+    if (p.y > H + 25) { p.y = -20; p.x = Math.random() * W; }
+    if (p.x < -25) { p.x = W + 20; }
+    drawMiniPetal(p.x, p.y, p.size * p.z, p.rot, p.alpha * smoothstep(1.2, 2.8, t));
+  }
+
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i];
+    b.x += b.vx;
+    b.y += b.vy;
+    b.vy += 0.035;
+    b.vx *= 0.985;
+    b.rot += b.vrot;
+    b.life -= b.decay;
+    if (b.life <= 0) {
+      bursts.splice(i, 1);
+      continue;
+    }
+    if (b.isPetal) {
+      drawMiniPetal(b.x, b.y, b.size * b.life, b.rot, b.life * 0.9, b.hue);
+    } else {
+      ctx.save();
+      ctx.globalAlpha = b.life;
+      ctx.fillStyle = '#fde047';
+      ctx.shadowColor = '#f472b6';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.size * 0.32 * b.life, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
