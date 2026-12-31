@@ -137,17 +137,12 @@ function drawMiniPetal(x, y, size, rot, alpha, hue = 335) {
   ctx.restore();
 }
 
-// 3D Projection helpers
-// Flower local space:
-// X: right, Y: up along stem/bud axis, Z: towards viewer
 const FOV = 520;
 function project3D(x, y, z, camPitch, camYaw) {
-  // Rotate around Y (yaw)
   const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
   const x1 = x * cy - z * sy;
   const z1 = x * sy + z * cy;
 
-  // Rotate around X (pitch) - positive tilts top of flower towards viewer
   const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
   const y2 = y * cp - z1 * sp;
   const z2 = y * sp + z1 * cp;
@@ -162,74 +157,64 @@ function project3D(x, y, z, camPitch, camYaw) {
 }
 
 // Build a curved 3D petal mesh strip from base (u=0) to tip (u=1)
-// theta: angle around flower axis
-// openAngle: 0 = tightly folded upright bud, ~1.25 rad = wide open bloom
 function buildPetalGeometry(theta, openAngle, length, maxWidth, cupDepth, curlTip, layerIdx, totalLayers, camPitch, camYaw) {
-  const SEGMENTS = 14;
+  const SEGMENTS = 16;
   const leftPts = [];
   const rightPts = [];
   const spinePts = [];
 
   const cosT = Math.cos(theta);
   const sinT = Math.sin(theta);
-
-  // Tangent direction perpendicular to radial direction in XZ plane
   const tanX = -sinT;
   const tanZ = cosT;
+
+  // Base radius starts slightly offset from center (6*SCALE) so petals overlap cleanly around a seamless receptacle
+  const baseRadius = (4.5 + layerIdx * 1.4) * SCALE;
 
   for (let i = 0; i <= SEGMENTS; i++) {
     const u = i / SEGMENTS;
 
-    // Progressive bending along petal spine:
-    // At base (u=0), petal rises nearly vertically; as u increases, it curves outward by openAngle,
-    // and near tip (u>0.7) curls slightly back/downward for organic grace
-    const bendCurve = Math.pow(u, 1.35) * openAngle + Math.pow(Math.max(0, u - 0.62) / 0.38, 2) * curlTip;
+    // Smooth S-curve bending: rises slightly, then arches gracefully outward, with soft tip curl
+    const bendCurve = Math.pow(u, 1.28) * openAngle + Math.pow(Math.max(0, u - 0.65) / 0.35, 2) * curlTip;
 
-    // Integrate position along curved spine (approximated smoothly)
-    const rDist = length * u * Math.sin(bendCurve * 0.72);
-    const yDist = length * u * Math.cos(bendCurve * 0.68);
+    const rDist = baseRadius + length * u * Math.sin(bendCurve * 0.74);
+    const yDist = length * u * Math.cos(bendCurve * 0.66);
 
-    // Width profile: narrow base -> wide belly at u=0.62 -> rounded heart tip at u=1
-    let wProfile = Math.sin(Math.pow(u, 0.72) * Math.PI * 0.92);
+    // Fuller, wider base profile (starts with non-zero width at u=0 so no ugly pinch/stem gap shows!)
+    let wProfile = Math.sin(Math.pow(u, 0.58) * Math.PI * 0.88 + 0.14);
     if (u > 0.85) {
-      // Subtle sakura notch indentation at very tip
       const tipT = (u - 0.85) / 0.15;
-      wProfile *= (1 - 0.18 * tipT * tipT);
+      wProfile *= (1 - 0.16 * tipT * tipT);
     }
-    const halfW = maxWidth * 0.5 * wProfile;
+    const halfW = maxWidth * 0.52 * wProfile;
 
-    // Cupping: edges wrap inward toward flower axis when bud is closed, flattening as it opens
     const wrapFactor = (1 - smoothstep(0.15, 1.15, openAngle)) * 0.85 + 0.15;
     const cupInward = cupDepth * wProfile * wrapFactor;
 
-    // Spine point
     const sx3 = cosT * (rDist + cupInward * 0.35);
     const sy3 = yDist;
     const sz3 = sinT * (rDist + cupInward * 0.35);
 
-    // Left & right edge points (wrapped around the bud cylinder when closed!)
-    const wrapAngle = (halfW / Math.max(14 * SCALE, rDist + 16 * SCALE)) * wrapFactor * 1.15;
+    const wrapAngle = (halfW / Math.max(15 * SCALE, rDist + 16 * SCALE)) * wrapFactor * 1.15;
     const thL = theta - wrapAngle;
     const thR = theta + wrapAngle;
-    const edgeR = rDist - cupInward * 0.45;
+    const edgeR = rDist - cupInward * 0.42;
 
-    const lx3 = Math.cos(thL) * edgeR + tanX * halfW * (1 - wrapFactor * 0.55);
+    const lx3 = Math.cos(thL) * edgeR + tanX * halfW * (1 - wrapFactor * 0.52);
     const ly3 = yDist + cupInward * 0.18;
-    const lz3 = Math.sin(thL) * edgeR + tanZ * halfW * (1 - wrapFactor * 0.55);
+    const lz3 = Math.sin(thL) * edgeR + tanZ * halfW * (1 - wrapFactor * 0.52);
 
-    const rx3 = Math.cos(thR) * edgeR - tanX * halfW * (1 - wrapFactor * 0.55);
+    const rx3 = Math.cos(thR) * edgeR - tanX * halfW * (1 - wrapFactor * 0.52);
     const ry3 = yDist + cupInward * 0.18;
-    const rz3 = Math.sin(thR) * edgeR - tanZ * halfW * (1 - wrapFactor * 0.55);
+    const rz3 = Math.sin(thR) * edgeR - tanZ * halfW * (1 - wrapFactor * 0.52);
 
     spinePts.push(project3D(sx3, sy3, sz3, camPitch, camYaw));
     leftPts.push(project3D(lx3, ly3, lz3, camPitch, camYaw));
     rightPts.push(project3D(rx3, ry3, rz3, camPitch, camYaw));
   }
 
-  // Average depth for painter's algorithm sorting (back petals drawn first, front petals last!)
-  const avgZ = (spinePts[4].z + spinePts[9].z + spinePts[13].z) / 3;
-  // Determine if we are seeing the outer back side or inner front cup of the petal
-  const facingCamera = spinePts[10].z - spinePts[2].z;
+  const avgZ = (spinePts[4].z + spinePts[9].z + spinePts[14].z) / 3;
+  const facingCamera = spinePts[11].z - spinePts[2].z;
 
   return {
     leftPts,
@@ -251,13 +236,12 @@ function renderPetal3D(p) {
 
   ctx.save();
 
-  // Construct closed polygon outline from left edge up to tip (with subtle sakura notch) and down right edge
+  // Closed polygon with wide base overlap so petal roots never expose gaps
   ctx.beginPath();
-  ctx.moveTo(base.sx, base.sy);
+  ctx.moveTo(leftPts[0].sx, leftPts[0].sy);
   for (let i = 1; i <= n; i++) {
     ctx.lineTo(leftPts[i].sx, leftPts[i].sy);
   }
-  // Subtle heart cleft at tip when open
   const notchDepth = smoothstep(0.3, 1.1, openAngle) * 5.5 * SCALE;
   const midTipX = (leftPts[n].sx + rightPts[n].sx) * 0.5;
   const midTipY = (leftPts[n].sy + rightPts[n].sy) * 0.5;
@@ -266,66 +250,63 @@ function renderPetal3D(p) {
   const dLen = Math.hypot(dirX, dirY) || 1;
   ctx.lineTo(midTipX - (dirX / dLen) * notchDepth, midTipY - (dirY / dLen) * notchDepth);
 
-  for (let i = n; i >= 1; i--) {
+  for (let i = n; i >= 0; i--) {
     ctx.lineTo(rightPts[i].sx, rightPts[i].sy);
   }
   ctx.closePath();
 
-  // 3D Shading: inner face vs outer back face of curved petal
   const depthRatio = layerIdx / Math.max(1, totalLayers - 1);
   const grad = ctx.createLinearGradient(base.sx, base.sy, tip.sx, tip.sy);
 
   if (facingCamera >= -8) {
-    // Inner luminous surface of petal
     if (depthRatio < 0.35) {
-      grad.addColorStop(0, '#4c0519');
-      grad.addColorStop(0.38, '#be185d');
-      grad.addColorStop(0.78, '#f472b6');
+      grad.addColorStop(0, '#500724');
+      grad.addColorStop(0.35, '#be185d');
+      grad.addColorStop(0.76, '#f472b6');
       grad.addColorStop(1, '#fce7f3');
     } else {
       grad.addColorStop(0, '#701a3c');
-      grad.addColorStop(0.32, '#db2777');
-      grad.addColorStop(0.72, '#f9a8d4');
+      grad.addColorStop(0.30, '#db2777');
+      grad.addColorStop(0.70, '#f9a8d4');
       grad.addColorStop(0.94, '#fdf2f8');
       grad.addColorStop(1, '#ffffff');
     }
   } else {
-    // Outer curled back surface (richer velvety rose-crimson with bright pearlescent rim)
-    grad.addColorStop(0, '#3b0724');
-    grad.addColorStop(0.45, '#9d174d');
-    grad.addColorStop(0.85, '#ec4899');
+    grad.addColorStop(0, '#4c0519');
+    grad.addColorStop(0.42, '#9d174d');
+    grad.addColorStop(0.84, '#ec4899');
     grad.addColorStop(1, '#fbcfe8');
   }
 
-  ctx.shadowColor = 'rgba(18, 2, 14, 0.68)';
+  ctx.shadowColor = 'rgba(18, 2, 14, 0.65)';
   ctx.shadowBlur = 14 * SCALE;
   ctx.shadowOffsetY = 4 * SCALE;
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // Volumetric transverse highlight across the curved ridge of the petal
+  // Volumetric transverse highlight
   ctx.shadowBlur = 0;
   ctx.shadowOffsetY = 0;
   const midL = leftPts[Math.floor(n * 0.55)];
   const midR = rightPts[Math.floor(n * 0.55)];
   const ridgeGrad = ctx.createLinearGradient(midL.sx, midL.sy, midR.sx, midR.sy);
-  ridgeGrad.addColorStop(0, 'rgba(255, 255, 255, 0.24)');
+  ridgeGrad.addColorStop(0, 'rgba(255, 255, 255, 0.25)');
   ridgeGrad.addColorStop(0.48, 'rgba(255, 228, 242, 0.05)');
-  ridgeGrad.addColorStop(1, 'rgba(80, 7, 36, 0.26)');
+  ridgeGrad.addColorStop(1, 'rgba(80, 7, 36, 0.24)');
   ctx.fillStyle = ridgeGrad;
   ctx.fill();
 
-  // Delicate curved veins following the 3D spine
-  ctx.strokeStyle = 'rgba(255, 240, 248, 0.22)';
+  // Subtle curved veins
+  ctx.strokeStyle = 'rgba(255, 240, 248, 0.2)';
   ctx.lineWidth = 0.85 * SCALE;
   ctx.beginPath();
-  ctx.moveTo(spinePts[1].sx, spinePts[1].sy);
-  for (let i = 2; i < n; i++) {
+  ctx.moveTo(spinePts[2].sx, spinePts[2].sy);
+  for (let i = 3; i < n; i++) {
     ctx.lineTo(spinePts[i].sx, spinePts[i].sy);
   }
   ctx.stroke();
 
-  // Crisp luminous rim light along petal edges
+  // Crisp luminous rim light
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
   ctx.lineWidth = 1.15 * SCALE;
   ctx.beginPath();
@@ -382,8 +363,8 @@ function drawStemAndLeaves(stemProg, leafProg, t) {
     const ease = easeOutBack(clamp(p, 0, 1));
     const lx = baseX + (curTopX - baseX) * attachT + Math.sin(attachT * Math.PI) * 6 * SCALE * dir;
     const ly = baseY + (curTopY - baseY) * attachT;
-    const len = 64 * SCALE * ease;
-    const wid = 23 * SCALE * ease;
+    const len = 68 * SCALE * ease;
+    const wid = 24 * SCALE * ease;
 
     ctx.save();
     ctx.translate(lx, ly);
@@ -417,22 +398,23 @@ function drawStemAndLeaves(stemProg, leafProg, t) {
   drawLeaf(0.42, -1, leafProg);
   drawLeaf(0.56, 1, clamp((leafProg - 0.15) / 0.85, 0, 1));
 
-  // Green calyx sepals cradling the bottom of the bud
-  if (stemProg > 0.75) {
-    const cP = smoothstep(0.75, 1.0, stemProg);
+  // Lush calyx leaves cradling the base of the flower
+  if (stemProg > 0.72) {
+    const cP = smoothstep(0.72, 1.0, stemProg);
     ctx.save();
-    ctx.translate(curTopX, curTopY);
+    ctx.translate(curTopX, curTopY + 2 * SCALE);
     for (let i = -2; i <= 2; i++) {
       ctx.save();
-      ctx.rotate(i * 0.42);
-      const sg = ctx.createLinearGradient(0, 0, 0, -24 * SCALE * cP);
-      sg.addColorStop(0, '#064e3b');
-      sg.addColorStop(1, '#34d399');
+      ctx.rotate(i * 0.48);
+      const sg = ctx.createLinearGradient(0, 0, 0, -28 * SCALE * cP);
+      sg.addColorStop(0, '#052e16');
+      sg.addColorStop(0.5, '#15803d');
+      sg.addColorStop(1, '#4ade80');
       ctx.fillStyle = sg;
       ctx.beginPath();
-      ctx.moveTo(-5 * SCALE * cP, 4 * SCALE);
-      ctx.quadraticCurveTo(-8 * SCALE * cP, -12 * SCALE * cP, 0, -24 * SCALE * cP);
-      ctx.quadraticCurveTo(8 * SCALE * cP, -12 * SCALE * cP, 5 * SCALE * cP, 4 * SCALE);
+      ctx.moveTo(-7 * SCALE * cP, 5 * SCALE);
+      ctx.quadraticCurveTo(-11 * SCALE * cP, -14 * SCALE * cP, 0, -28 * SCALE * cP);
+      ctx.quadraticCurveTo(11 * SCALE * cP, -14 * SCALE * cP, 7 * SCALE * cP, 5 * SCALE);
       ctx.fill();
       ctx.restore();
     }
@@ -445,7 +427,6 @@ function drawStemAndLeaves(stemProg, leafProg, t) {
 function drawFlower3D(x, y, budAppear, bloomProg, t) {
   if (budAppear <= 0.01) return;
 
-  // Camera looks slightly down into the flower (pitch ~ 0.62 rad = 35 deg) so we see both 3D bud profile & unfolding cup!
   const camPitch = 0.64 + pitch + Math.sin(t * 1.1) * 0.05;
   const camYaw = yaw + Math.sin(t * 0.75) * 0.14;
   const breath = (1 + Math.sin(t * 2.1) * 0.02 + pulseBoost * 0.05) * easeOutBack(budAppear);
@@ -455,7 +436,7 @@ function drawFlower3D(x, y, budAppear, bloomProg, t) {
   ctx.scale(breath, breath);
 
   // Volumetric back-halo glow
-  const auraR = (135 + Math.sin(t * 1.8) * 10) * SCALE * Math.max(0.25, bloomProg);
+  const auraR = (140 + Math.sin(t * 1.8) * 10) * SCALE * Math.max(0.25, bloomProg);
   const aura = ctx.createRadialGradient(0, -25 * SCALE, 5 * SCALE, 0, -25 * SCALE, auraR);
   aura.addColorStop(0, 'rgba(244, 114, 182, 0.38)');
   aura.addColorStop(0.5, 'rgba(219, 39, 119, 0.14)');
@@ -465,20 +446,19 @@ function drawFlower3D(x, y, budAppear, bloomProg, t) {
   ctx.arc(0, -25 * SCALE, auraR, 0, Math.PI * 2);
   ctx.fill();
 
-  // 4 concentric rings of petals:
-  // Outer petals peel back FIRST (delay 0.0), then middle, then inner petals unfold last!
+  // 5 concentric overlapping rings so the flower heart is completely lush and never shows raw stem roots!
   const rings = [
-    { count: 5, len: 118 * SCALE, wid: 66 * SCALE, maxOpen: 1.38, cup: 18 * SCALE, curl: 0.42, delay: 0.00, rotOff: 0.15 },
-    { count: 5, len: 102 * SCALE, wid: 58 * SCALE, maxOpen: 1.08, cup: 20 * SCALE, curl: 0.28, delay: 0.18, rotOff: 0.15 + Math.PI / 5 },
-    { count: 5, len: 82 * SCALE,  wid: 46 * SCALE, maxOpen: 0.76, cup: 20 * SCALE, curl: 0.15, delay: 0.36, rotOff: 0.45 },
-    { count: 5, len: 60 * SCALE,  wid: 34 * SCALE, maxOpen: 0.42, cup: 18 * SCALE, curl: 0.04, delay: 0.52, rotOff: 0.45 + Math.PI / 5 }
+    { count: 6, len: 120 * SCALE, wid: 70 * SCALE, maxOpen: 1.40, cup: 18 * SCALE, curl: 0.42, delay: 0.00, rotOff: 0.15 },
+    { count: 6, len: 104 * SCALE, wid: 62 * SCALE, maxOpen: 1.12, cup: 20 * SCALE, curl: 0.28, delay: 0.15, rotOff: 0.15 + Math.PI / 6 },
+    { count: 6, len: 86 * SCALE,  wid: 52 * SCALE, maxOpen: 0.84, cup: 20 * SCALE, curl: 0.16, delay: 0.30, rotOff: 0.42 },
+    { count: 6, len: 66 * SCALE,  wid: 42 * SCALE, maxOpen: 0.56, cup: 18 * SCALE, curl: 0.06, delay: 0.44, rotOff: 0.42 + Math.PI / 6 },
+    { count: 5, len: 46 * SCALE,  wid: 32 * SCALE, maxOpen: 0.32, cup: 15 * SCALE, curl: 0.00, delay: 0.56, rotOff: 0.75 }
   ];
 
   const allPetals = [];
   rings.forEach((ring, rIdx) => {
     const localT = clamp((bloomProg - ring.delay) / (1 - ring.delay), 0, 1);
     const openEase = easeInOutCubic(localT);
-    // Start at openAngle = 0.06 (tightly wrapped upright bud) and peel open to ring.maxOpen!
     const currentOpen = 0.06 + (ring.maxOpen - 0.06) * openEase + Math.sin(t * 1.9 + rIdx) * 0.025 * openEase;
     const layerFromInner = rings.length - 1 - rIdx;
 
@@ -500,36 +480,38 @@ function drawFlower3D(x, y, budAppear, bloomProg, t) {
     }
   });
 
-  // Sort ALL petals by 3D depth (Z-order) so back petals render behind the core and front petals render in front!
   allPetals.sort((a, b) => a.avgZ - b.avgZ);
 
-  // Split petals behind core (avgZ <= 0) and in front of core (avgZ > 0)
+  // Back petals first
   for (const p of allPetals) {
     if (p.avgZ <= 2) renderPetal3D(p);
   }
 
-  // Render glowing 3D stamens & golden core inside the cup as inner petals open
-  const coreVis = smoothstep(0.38, 0.92, bloomProg);
+  // Seamless velvety floral cushion hiding the base junction completely
+  const coreBase = project3D(0, 6 * SCALE, 0, camPitch, camYaw);
+  const cushionR = (24 + smoothstep(0.2, 0.9, bloomProg) * 14) * SCALE;
+  const cushionGrad = ctx.createRadialGradient(coreBase.sx, coreBase.sy, 2, coreBase.sx, coreBase.sy, cushionR);
+  cushionGrad.addColorStop(0, '#3b0724');
+  cushionGrad.addColorStop(0.55, '#831843');
+  cushionGrad.addColorStop(0.85, '#be185d');
+  cushionGrad.addColorStop(1, 'rgba(190, 24, 93, 0)');
+  ctx.fillStyle = cushionGrad;
+  ctx.beginPath();
+  ctx.arc(coreBase.sx, coreBase.sy, cushionR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Glowing golden stamens inside the open flower
+  const coreVis = smoothstep(0.42, 0.94, bloomProg);
   if (coreVis > 0.01) {
-    const coreBase = project3D(0, 14 * SCALE, 0, camPitch, camYaw);
     ctx.save();
     ctx.globalAlpha = coreVis;
 
-    const coreGlow = ctx.createRadialGradient(coreBase.sx, coreBase.sy, 1, coreBase.sx, coreBase.sy, 22 * SCALE * coreVis);
-    coreGlow.addColorStop(0, '#3b0724');
-    coreGlow.addColorStop(0.6, '#9d174d');
-    coreGlow.addColorStop(1, 'rgba(157, 23, 77, 0)');
-    ctx.fillStyle = coreGlow;
-    ctx.beginPath();
-    ctx.arc(coreBase.sx, coreBase.sy, 22 * SCALE * coreVis, 0, Math.PI * 2);
-    ctx.fill();
-
-    const stamenCount = 16;
+    const stamenCount = 18;
     for (let i = 0; i < stamenCount; i++) {
       const a = (Math.PI * 2 * i) / stamenCount + t * 0.16;
-      const spread = (14 + (i % 3) * 5.5) * SCALE * coreVis;
-      const height = (26 + (i % 2) * 8) * SCALE * coreVis;
-      const tip3 = project3D(Math.cos(a) * spread, 12 * SCALE + height, Math.sin(a) * spread, camPitch, camYaw);
+      const spread = (13 + (i % 3) * 5.2) * SCALE * coreVis;
+      const height = (22 + (i % 2) * 7) * SCALE * coreVis;
+      const tip3 = project3D(Math.cos(a) * spread, 8 * SCALE + height, Math.sin(a) * spread, camPitch, camYaw);
 
       ctx.strokeStyle = 'rgba(254, 240, 138, 0.85)';
       ctx.lineWidth = 1.15 * SCALE;
@@ -548,7 +530,7 @@ function drawFlower3D(x, y, budAppear, bloomProg, t) {
     ctx.restore();
   }
 
-  // Front petals (curving around the front of the cup)
+  // Front petals curving gracefully in front
   for (const p of allPetals) {
     if (p.avgZ > 2) renderPetal3D(p);
   }
@@ -565,7 +547,6 @@ function frame(ts) {
   pitch += (targetPitch - pitch) * 0.08;
   pulseBoost *= 0.92;
 
-  // Atmospheric velvet background
   const bg = ctx.createRadialGradient(CX, CY - 20 * SCALE, 10, CX, CY, Math.max(W, H) * 0.85);
   bg.addColorStop(0, '#220b20');
   bg.addColorStop(0.5, '#0b0410');
@@ -583,10 +564,6 @@ function frame(ts) {
     ctx.fill();
   }
 
-  // Choreography:
-  // 0.0 - 1.1s: Stem rises with closed upright bud on top
-  // 0.5 - 1.4s: Leaves unfold
-  // 1.0 - 3.6s: Bud smoothly peels open layer-by-layer from closed cone into full 3D bloom!
   const stemProg = smoothstep(0.0, 1.1, t);
   const leafProg = smoothstep(0.5, 1.45, t);
   const budAppear = smoothstep(0.55, 1.15, t);
